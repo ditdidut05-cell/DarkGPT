@@ -100,3 +100,4 @@ wsproto==1.2.0
 yarl==1.9.4
 curl_cffi
 groq
+supabase
