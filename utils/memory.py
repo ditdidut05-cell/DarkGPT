@@ -1,46 +1,37 @@
 
-import sqlite3
+import streamlit as st
+from supabase import create_client
 
-DB_NAME = "chat_history.db"
-
+def get_supabase():
+    url = st.secrets["SUPABASE_URL"]
+    key = st.secrets["SUPABASE_KEY"]
+    return create_client(url, key)
 
 def init_memory():
-    conn = sqlite3.connect(DB_NAME)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS user_memory (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            content TEXT NOT NULL
-        )
-    """)
-    conn.commit()
-    conn.close()
-
+    pass
 
 def save_memory(content):
-    conn = sqlite3.connect(DB_NAME)
-    conn.execute(
-        "INSERT INTO user_memory (content) VALUES (?)",
-        (content,)
-    )
-    conn.commit()
-    conn.close()
-
+    supabase = get_supabase()
+    supabase.table("user_memory").insert({
+        "content": content
+    }).execute()
 
 def get_memories():
-    conn = sqlite3.connect(DB_NAME)
-    rows = conn.execute(
-        "SELECT id, content FROM user_memory ORDER BY id"
-    ).fetchall()
-    conn.close()
-    return rows
-
+    supabase = get_supabase()
+    response = (
+        supabase.table("user_memory")
+        .select("id, content")
+        .order("id")
+        .execute()
+    )
+    return [
+        (item["id"], item["content"])
+        for item in response.data
+    ]
 
 def delete_memory(memory_id):
-    conn = sqlite3.connect(DB_NAME)
-    conn.execute(
-        "DELETE FROM user_memory WHERE id = ?",
-        (memory_id,)
-    )
-    conn.commit()
-    conn.close()
-  
+    supabase = get_supabase()
+    supabase.table("user_memory").delete().eq(
+        "id", memory_id
+    ).execute()
+    
