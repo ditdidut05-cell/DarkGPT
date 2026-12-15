@@ -1,8 +1,15 @@
 
 import streamlit as st
 import sqlite3
+import hmac
 
 from utils.groq_engine import get_bot_response
+from utils.memory import (
+    init_memory,
+    save_memory,
+    get_memories,
+    delete_memory
+)
 
 st.set_page_config(
     page_title="DarkGPT",
@@ -11,7 +18,34 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# Database
+# LOGIN SYSTEM
+if "authenticated" not in st.session_state:
+    st.session_state.authenticated = False
+
+if not st.session_state.authenticated:
+    st.title("🔐 DarkGPT Login")
+
+    password = st.text_input(
+        "Masukkan kata laluan",
+        type="password"
+    )
+
+    if st.button("Log In"):
+        correct_password = st.secrets.get(
+            "DARKGPT_PASSWORD", ""
+        )
+
+        if correct_password and hmac.compare_digest(
+            password, correct_password
+        ):
+            st.session_state.authenticated = True
+            st.rerun()
+        else:
+            st.error("Kata laluan salah.")
+
+    st.stop()
+
+# DATABASE
 conn = sqlite3.connect("chat_history.db")
 c = conn.cursor()
 
@@ -24,13 +58,19 @@ CREATE TABLE IF NOT EXISTS chat_history (
 """)
 conn.commit()
 
+init_memory()
+
+if "chat_history" not in st.session_state:
+    st.session_state.chat_history = []
+
+if "conversation_id" not in st.session_state:
+    c.execute(
+        "SELECT COALESCE(MAX(conversation_id), 0) FROM chat_history"
+    )
+    st.session_state.conversation_id = c.fetchone()[0] + 1
+
 
 def main():
-    if "chat_history" not in st.session_state:
-        st.session_state.chat_history = []
-
-    if "conversation_id" not in st.session_state:
-        st.session_state.conversation_id = 1
 
     columns = st.columns(3)
 
@@ -52,30 +92,43 @@ def main():
             disabled=True
         )
 
-    # Sidebar
+    # SIDEBAR
+    if st.sidebar.button("Log Out"):
+        st.session_state.authenticated = False
+        st.session_state.chat_history = []
+        st.rerun()
+
     if st.sidebar.button("✨ New Chat"):
         st.session_state.chat_history = []
-        st.session_state.conversation_id += 1
+        c.execute(
+            "SELECT COALESCE(MAX(conversation_id), 0) FROM chat_history"
+        )
+        st.session_state.conversation_id = c.fetchone()[0] + 1
 
     st.sidebar.write("Chat History")
 
-    c.execute("SELECT DISTINCT conversation_id FROM chat_history")
+    c.execute(
+        "SELECT DISTINCT conversation_id FROM chat_history"
+    )
     conversations = c.fetchall()
 
     for conv_id in reversed(conversations):
         c.execute(
             "SELECT content FROM chat_history "
-            "WHERE conversation_id=? AND role='bot' LIMIT 1",
+            "WHERE conversation_id=? AND role='user' LIMIT 1",
             (conv_id[0],)
         )
+        first_message = c.fetchone()
 
-        first_response = c.fetchone()
+        if first_message:
+            label = " ".join(first_message[0].split()[:5])
 
-        if first_response:
-            label = " ".join(first_response[0].split()[:5])
-
-            if st.sidebar.button(label, key=f"chat_{conv_id[0]}"):
+            if st.sidebar.button(
+                label,
+                key=f"chat_{conv_id[0]}"
+            ):
                 st.session_state.chat_history = []
+
                 c.execute(
                     "SELECT role, content FROM chat_history "
                     "WHERE conversation_id=?",
@@ -93,19 +146,56 @@ def main():
         c.execute("DELETE FROM chat_history")
         conn.commit()
 
+    # MEMORY MANAGEMENT
+    st.sidebar.divider()
+    st.sidebar.subheader("🧠 DarkGPT Memory")
+
+    memory_text = st.sidebar.text_input(
+        "Simpan memori baharu"
+    )
+
+    if st.sidebar.button("Save Memory"):
+        if memory_text.strip():
+            save_memory(memory_text.strip())
+            st.sidebar.success("Memori disimpan!")
+            st.rerun()
+        else:
+            st.sidebar.warning("Masukkan memori dahulu.")
+
+    with st.sidebar.expander("Lihat Memori"):
+        memories = get_memories()
+
+        if not memories:
+            st.write("Belum ada memori.")
+
+        for memory_id, content in memories:
+            st.write(content)
+
+            if st.button(
+                "Padam",
+                key=f"delete_memory_{memory_id}"
+            ):
+                delete_memory(memory_id)
+                st.rerun()
+
+    # CHAT DISPLAY
     st.markdown("---")
 
-    # Display existing messages
     for chat in st.session_state.chat_history:
-        role = "assistant" if chat["role"] == "bot" else "user"
+        role = (
+            "assistant"
+            if chat["role"] == "bot"
+            else "user"
+        )
 
         with st.chat_message(role):
             st.markdown(chat["content"])
 
-    # Chat input
+    # CHAT INPUT
     user_input = st.chat_input("Ask Anything ...")
 
     if user_input:
+
         st.session_state.chat_history.append({
             "role": "user",
             "content": user_input
@@ -114,10 +204,26 @@ def main():
         with st.chat_message("user"):
             st.markdown(user_input)
 
+        # LOAD MEMORY INTO AI CONTEXT
+        memories = get_memories()
+
+        memory_context = ""
+
+        if memories:
+            memory_context = (
+                "Maklumat memori pengguna berikut. "
+                "Gunakan jika berkaitan dengan soalan:\n"
+            )
+
+            for memory_id, content in memories:
+                memory_context += f"- {content}\n"
+
+        prompt = memory_context + "\nSoalan pengguna: " + user_input
+
         with st.chat_message("assistant"):
             with st.spinner("DarkGPT is thinking..."):
                 response = get_bot_response(
-                    user_input,
+                    prompt,
                     model
                 )
 
@@ -130,12 +236,20 @@ def main():
 
         c.execute(
             "INSERT INTO chat_history VALUES (?, ?, ?)",
-            (st.session_state.conversation_id, "user", user_input)
+            (
+                st.session_state.conversation_id,
+                "user",
+                user_input
+            )
         )
 
         c.execute(
             "INSERT INTO chat_history VALUES (?, ?, ?)",
-            (st.session_state.conversation_id, "bot", response)
+            (
+                st.session_state.conversation_id,
+                "bot",
+                response
+            )
         )
 
         conn.commit()
